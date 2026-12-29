@@ -88,10 +88,39 @@ type TrackEntry struct {
 	CodecName       string `ebml:"258688"`
 	Video           `ebml:"E0"`
 	Audio           `ebml:"E1"`
+
+	ContentEncodings `ebml:"6D80"`
+}
+
+type ContentEncodings struct {
+	ContentEncoding []ContentEncoding `ebml:"6240"`
+}
+
+type ContentEncoding struct {
+	ContentEncodingOrder uint `ebml:"5031" ebmldef:"0"`
+	ContentEncodingScope uint `ebml:"5032" ebmldef:"1"`
+	ContentEncodingType  uint `ebml:"5033" ebmldef:"0"`
+	ContentCompression   `ebml:"5034"`
+}
+
+type ContentCompression struct {
+	ContentCompAlgo     uint   `ebml:"4254" ebmldef:"0"`
+	ContentCompSettings []byte `ebml:"4255"`
 }
 
 func (t *TrackEntry) GetDefaultDuration() time.Duration {
 	return time.Duration(t.DefaultDuration)
+}
+
+func (t *TrackEntry) strippedHeader() []byte {
+	if len(t.ContentEncoding) != 1 {
+		return nil
+	}
+	e := &t.ContentEncoding[0]
+	if e.ContentEncodingType != 0 || e.ContentEncodingScope&1 == 0 || e.ContentCompAlgo != 3 {
+		return nil
+	}
+	return e.ContentCompSettings
 }
 
 func (t *TrackEntry) IsVideo() bool {
@@ -232,8 +261,7 @@ func Parse(r io.ReadSeeker, m *WebM) (wr *Reader, err error) {
 			}
 			segment.Unmarshal(&m.Segment)
 			payload := err.(ebml.ReachedPayloadError).Element
-			wr = newReader(payload,
-				m.Segment.Cues.CuePoint, sh.Offset)
+			wr = newReader(payload, &m.Segment, sh.Offset)
 			err = nil
 		}
 	}

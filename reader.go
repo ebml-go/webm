@@ -28,10 +28,16 @@ type Reader struct {
 	seek   chan time.Duration
 	index  seekIndex
 	offset int64
+	scale  time.Duration
+	header map[uint][]byte
 }
 
 func (r *Reader) send(p *Packet) {
-	r.Chan <- *p
+	pkt := *p
+	if h := r.header[p.TrackNumber]; len(h) != 0 {
+		pkt.Data = append(append(make([]byte, 0, len(h)+len(p.Data)), h...), p.Data...)
+	}
+	r.Chan <- pkt
 }
 
 func remaining(x int8) (rem int) {
@@ -118,8 +124,8 @@ func parseEBMLSizes(d []byte) (sz []int, curr int) {
 func (r *Reader) sendBlock(data []byte, tbase time.Duration) {
 	var p Packet
 	p.TrackNumber = uint(data[0]) & 0x7f
-	p.Timecode = tbase + time.Millisecond*time.Duration(
-		uint(data[1])<<8+uint(data[2]))
+	p.Timecode = tbase + r.scale*time.Duration(
+		int16(uint16(data[1])<<8|uint16(data[2])))
 	p.Invisible = (data[3] & 8) != 0
 	p.Keyframe = (data[3] & 0x80) != 0
 	p.Discardable = (data[3] & 1) != 0
@@ -188,9 +194,9 @@ func (r *Reader) parseClusters(elmts *ebml.Element) {
 			err = e.Unmarshal(&c)
 		}
 		if err != nil && err.Error() == "Reached payload" {
-			r.index.append(seekEntry{time.Millisecond * time.Duration(c.Timecode), e.Offset})
-			r.sendCluster(err.(ebml.ReachedPayloadError).Element,
-				time.Millisecond*time.Duration(c.Timecode))
+			tbase := r.scale * time.Duration(c.Timecode)
+			r.index.append(seekEntry{tbase, e.Offset})
+			r.sendCluster(err.(ebml.ReachedPayloadError).Element, tbase)
 			err = nil
 		}
 		seek := BadTC
@@ -220,17 +226,27 @@ func (r *Reader) parseClusters(elmts *ebml.Element) {
 	close(r.Chan)
 }
 
-func newReader(e *ebml.Element, cuepoints []CuePoint, offset int64) *Reader {
+func newReader(e *ebml.Element, s *Segment, offset int64) *Reader {
 	r := &Reader{
 		Chan:   make(chan Packet, 4),
 		seek:   make(chan time.Duration, 4),
 		index:  newSeekIndex(),
 		offset: offset,
+		scale:  time.Duration(s.TimecodeScale),
+		header: make(map[uint][]byte),
 	}
-	for i, l := 0, len(cuepoints); i < l; i++ {
-		c := cuepoints[i]
+	if r.scale == 0 {
+		r.scale = time.Millisecond
+	}
+	for i := range s.TrackEntry {
+		if h := s.TrackEntry[i].strippedHeader(); len(h) != 0 {
+			r.header[s.TrackEntry[i].TrackNumber] = h
+		}
+	}
+	for i, l := 0, len(s.CuePoint); i < l; i++ {
+		c := s.CuePoint[i]
 		r.index.append(seekEntry{
-			time.Millisecond * time.Duration(c.CueTime),
+			r.scale * time.Duration(c.CueTime),
 			offset + c.CueTrackPositions[0].CueClusterPosition,
 		})
 	}
